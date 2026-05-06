@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -65,10 +66,21 @@ fun HabitsScreen(
     val habits by viewModel.habits.collectAsState()
     val todayCompletions by viewModel.todayCompletions.collectAsState()
     val totalPoints by viewModel.totalPoints.collectAsState()
+    val penaltyPoints by viewModel.penaltyPoints.collectAsState()
+    val bonusPoints by viewModel.bonusPoints.collectAsState()
 
-    val completedCount = todayCompletions.size
+    val netPoints = (totalPoints + bonusPoints - penaltyPoints).coerceAtLeast(0)
+    // Progres basat en passos totals
+    val totalStepsPossible = habits.sumOf { it.dailySteps }
+    val totalStepsDone = habits.sumOf { habit ->
+        todayCompletions.find { it.habitId == habit.id }?.stepsCompleted ?: 0
+    }
+    val progress = if (totalStepsPossible > 0) totalStepsDone.toFloat() / totalStepsPossible else 0f
+    val completedCount = habits.count { habit ->
+        val steps = todayCompletions.find { it.habitId == habit.id }?.stepsCompleted ?: 0
+        steps >= habit.dailySteps
+    }
     val totalCount = habits.size
-    val progress = if (totalCount > 0) completedCount.toFloat() / totalCount else 0f
 
     Scaffold(
         topBar = {
@@ -97,7 +109,14 @@ fun HabitsScreen(
                 .padding(padding)
         ) {
             // Capçalera amb punts i progres del dia
-            PointsHeader(totalPoints = totalPoints, progress = progress, completedCount = completedCount, totalCount = totalCount)
+            PointsHeader(
+                totalPoints = netPoints,
+                penaltyPoints = penaltyPoints,
+                bonusPoints = bonusPoints,
+                progress = progress,
+                completedCount = completedCount,
+                totalCount = totalCount
+            )
 
             // Llista d'habits
             if (habits.isEmpty()) {
@@ -119,8 +138,8 @@ fun HabitsScreen(
                     items(habits, key = { it.id }) { habit ->
                         HabitCard(
                             habit = habit,
-                            isCompleted = viewModel.isCompletedToday(habit.id, todayCompletions),
-                            onToggle = { viewModel.toggleCompletion(habit.id) },
+                            stepsCompleted = viewModel.getStepsToday(habit.id, todayCompletions),
+                            onTap = { viewModel.incrementStep(habit.id, habit.dailySteps) },
                             onEdit = { onEditHabit(habit.id) }
                         )
                     }
@@ -132,7 +151,7 @@ fun HabitsScreen(
 }
 
 @Composable
-fun PointsHeader(totalPoints: Int, progress: Float, completedCount: Int, totalCount: Int) {
+fun PointsHeader(totalPoints: Int, penaltyPoints: Int, bonusPoints: Int, progress: Float, completedCount: Int, totalCount: Int) {
     val animatedProgress by animateFloatAsState(targetValue = progress, label = "progress")
 
     Card(
@@ -160,20 +179,36 @@ fun PointsHeader(totalPoints: Int, progress: Float, completedCount: Int, totalCo
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Default.EmojiEvents,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "$totalPoints pts",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                Column(horizontalAlignment = Alignment.End) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.EmojiEvents,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "$totalPoints pts",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (bonusPoints > 0) {
+                        Text(
+                            text = "+$bonusPoints pts bonus",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                    if (penaltyPoints > 0) {
+                        Text(
+                            text = "-$penaltyPoints pts perduts",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -191,19 +226,23 @@ fun PointsHeader(totalPoints: Int, progress: Float, completedCount: Int, totalCo
 @Composable
 fun HabitCard(
     habit: Habit,
-    isCompleted: Boolean,
-    onToggle: () -> Unit,
+    stepsCompleted: Int,
+    onTap: () -> Unit,
     onEdit: () -> Unit
 ) {
+    val isFullyCompleted = stepsCompleted >= habit.dailySteps
+    val isPartial = stepsCompleted in 1 until habit.dailySteps
+
     val backgroundColor by animateColorAsState(
-        targetValue = if (isCompleted)
-            MaterialTheme.colorScheme.primaryContainer
-        else
-            MaterialTheme.colorScheme.surfaceVariant,
+        targetValue = when {
+            isFullyCompleted -> MaterialTheme.colorScheme.primaryContainer
+            isPartial -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+            else -> MaterialTheme.colorScheme.surfaceVariant
+        },
         label = "cardColor"
     )
     val checkScale by animateFloatAsState(
-        targetValue = if (isCompleted) 1f else 0.8f,
+        targetValue = if (stepsCompleted > 0) 1f else 0.8f,
         label = "checkScale"
     )
 
@@ -217,30 +256,53 @@ fun HabitCard(
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Boto check animat
+            // Boto d'interaccio
             IconButton(
-                onClick = onToggle,
+                onClick = onTap,
                 modifier = Modifier
                     .size(48.dp)
                     .scale(checkScale)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isCompleted) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isCompleted) {
-                        Icon(
-                            Icons.Default.Check,
-                            contentDescription = "Completat",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(24.dp)
+                if (habit.dailySteps > 1) {
+                    // Multi-pas: progres circular amb text
+                    Box(
+                        modifier = Modifier.size(40.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            progress = { stepsCompleted.toFloat() / habit.dailySteps },
+                            modifier = Modifier.size(40.dp),
+                            strokeWidth = 3.dp,
+                            trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
                         )
+                        Text(
+                            text = "$stepsCompleted/${habit.dailySteps}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isFullyCompleted) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    // Binari: cercle amb check com abans
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isFullyCompleted) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isFullyCompleted) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = "Completat",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -262,12 +324,21 @@ fun HabitCard(
                 }
             }
 
-            Text(
-                text = "+${habit.points}",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Bold
-            )
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "+${habit.points}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                if (habit.weeklyTarget < 7) {
+                    Text(
+                        text = "${habit.weeklyTarget}/sem",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
 
             IconButton(onClick = onEdit) {
                 Icon(

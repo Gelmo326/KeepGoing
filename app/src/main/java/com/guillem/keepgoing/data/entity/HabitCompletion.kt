@@ -21,5 +21,6 @@ data class HabitCompletion(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val habitId: Long,
     val date: String, // format "yyyy-MM-dd"
+    val stepsCompleted: Int = 1, // Passos completats avui (1..dailySteps)
     val completedAt: Long = System.currentTimeMillis()
 )
